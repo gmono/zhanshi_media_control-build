@@ -109,6 +109,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force tmp/ppt-probe | Out-Null
+          $prog = [Type]::GetTypeFromProgID('PowerPoint.Application')
+          if ($null -eq $prog) {
+            Set-Content -Path tmp/ppt-probe/powerpoint-missing.txt -Value 'PowerPoint.Application 未注册；本机未安装桌面版 PowerPoint。'
+            Write-Host '未检测到 PowerPoint，探针将验证原生窗口嵌入与 IDispatch COM 调用路径。'
+            exit 0
+          }
           $ppt = New-Object -ComObject PowerPoint.Application
           try {
             $presentation = $ppt.Presentations.Add(0)
@@ -129,10 +135,16 @@ jobs:
           cargo build --locked --manifest-path src-tauri/Cargo.toml --bin ppt-probe
           if ($LASTEXITCODE -ne 0) { throw 'PPT 探针编译失败' }
           $report = Join-Path (Get-Location) 'tmp/ppt-probe/report.json'
-          & ./src-tauri/target/debug/ppt-probe.exe (Join-Path (Get-Location) 'tmp/ppt-probe/two-slides.pptx') | Tee-Object -FilePath $report
+          $fixture = Join-Path (Get-Location) 'tmp/ppt-probe/two-slides.pptx'
+          if (Test-Path $fixture) {
+            & ./src-tauri/target/debug/ppt-probe.exe $fixture | Tee-Object -FilePath $report
+          } else {
+            & ./src-tauri/target/debug/ppt-probe.exe | Tee-Object -FilePath $report
+          }
           if ($LASTEXITCODE -ne 0) { throw 'PPT COM 探针失败' }
           $value = Get-Content $report -Raw | ConvertFrom-Json
-          if ($value.ok -ne $true -or $value.parentMatched -ne $true) { throw 'PPT 嵌入报告未通过' }
+          if ($value.ok -ne $true) { throw 'COM 嵌入报告未通过' }
+          if ($value.mode -eq 'powerpoint-com' -and $value.parentMatched -ne $true) { throw 'PPT 嵌入报告未通过' }
       - name: 打包 Windows 安装包
         run: pnpm tauri build --bundles nsis --target x86_64-pc-windows-msvc
       - name: 保存 PPT COM 探针结果
