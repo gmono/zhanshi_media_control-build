@@ -99,6 +99,16 @@ jobs:
           workspaces: source/src-tauri -> target
           cache-on-failure: true
       - run: pnpm install --frozen-lockfile
+      - name: 安装 WPS Office（PowerPoint COM 兼容环境）
+        shell: pwsh
+        timeout-minutes: 35
+        run: |
+          $ErrorActionPreference = 'Stop'
+          winget install --id Kingsoft.WPSOffice.x64 --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw "WPS 安装失败：$LASTEXITCODE" }
+          $prog = [Type]::GetTypeFromProgID('PowerPoint.Application')
+          if ($null -eq $prog) { throw '安装 WPS 后仍无 PowerPoint.Application COM' }
+          Write-Host 'PowerPoint.Application COM 已就绪（WPS 兼容环境）'
       - name: 准备 Windows 自包含运行组件
         shell: pwsh
         run: ./scripts/prepare-windows-runtime.ps1
