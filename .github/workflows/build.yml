@@ -154,7 +154,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'PPT COM 探针失败' }
           $value = Get-Content $report -Raw | ConvertFrom-Json
           if ($value.ok -ne $true) { throw 'COM 嵌入报告未通过' }
-          if ($value.mode -eq 'powerpoint-com' -and $value.parentMatched -ne $true) { throw 'PPT 嵌入报告未通过' }
+          if ($value.mode -eq 'powerpoint-com') {
+            if ($value.parentMatched -ne $true) { throw 'PPT 嵌入报告未通过' }
+            if ($value.detached.ok -ne $true) { throw 'PPT 独立窗口控制报告未通过' }
+          }
       - name: 打包 Windows 安装包
         run: pnpm tauri build --bundles nsis --target x86_64-pc-windows-msvc
       - name: 保存 PPT COM 探针结果
