@@ -1,0 +1,153 @@
+name: 私有源码检查与构建
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 私有源码仓库的 main 或完整 40 位提交 SHA
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SOURCE_REPOSITORY: gmono/zhanshi_media_control
+
+jobs:
+  frontend:
+    name: 前端检查
+    if: github.repository == 'gmono/zhanshi_media_control-build' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - name: 校验源码引用
+        working-directory: ${{ github.workspace }}
+        run: '[[ "${{ inputs.source_ref }}" == main || "${{ inputs.source_ref }}" =~ ^[0-9a-f]{40}$ ]]'
+      - name: 只读取得私有源码
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPOSITORY }}
+          ref: ${{ inputs.source_ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+          show-progress: false
+          path: source
+      - name: 固定实际源码提交
+        id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+          package_json_file: source/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: source/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-${{ steps.source.outputs.sha }}
+          path: source/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows 构建与 PPT COM 探针
+    needs: frontend
+    if: github.repository == 'gmono/zhanshi_media_control-build' && github.actor == github.repository_owner
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - name: 只读取得已检查的同一提交
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPOSITORY }}
+          ref: ${{ needs.frontend.outputs.source_sha }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+          show-progress: false
+          path: source
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+          package_json_file: source/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: source/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: source/src-tauri -> target
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile
+      - name: Rust 单元测试（中继与退出快捷键）
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+      - name: 准备 PPT 探针夹具
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force tmp/ppt-probe | Out-Null
+          $ppt = New-Object -ComObject PowerPoint.Application
+          try {
+            $presentation = $ppt.Presentations.Add(0)
+            $null = $presentation.Slides.Add(1, 12)
+            $null = $presentation.Slides.Add(2, 12)
+            $path = Join-Path (Get-Location) 'tmp/ppt-probe/two-slides.pptx'
+            $presentation.SaveAs($path, 24)
+            $presentation.Close()
+            Write-Host "已生成 PPT 夹具：$path"
+          } finally {
+            $ppt.Quit()
+            [System.Runtime.Interopservices.Marshal]::ReleaseComObject($ppt) | Out-Null
+          }
+      - name: 编译并运行 PPT COM 嵌入探针
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --bin ppt-probe
+          if ($LASTEXITCODE -ne 0) { throw 'PPT 探针编译失败' }
+          $report = Join-Path (Get-Location) 'tmp/ppt-probe/report.json'
+          & ./src-tauri/target/debug/ppt-probe.exe (Join-Path (Get-Location) 'tmp/ppt-probe/two-slides.pptx') | Tee-Object -FilePath $report
+          if ($LASTEXITCODE -ne 0) { throw 'PPT COM 探针失败' }
+          $value = Get-Content $report -Raw | ConvertFrom-Json
+          if ($value.ok -ne $true -or $value.parentMatched -ne $true) { throw 'PPT 嵌入报告未通过' }
+      - name: 准备 Windows 自包含运行组件
+        shell: pwsh
+        run: ./scripts/prepare-windows-runtime.ps1
+      - name: 打包 Windows 安装包
+        run: pnpm tauri build --bundles nsis --target x86_64-pc-windows-msvc
+      - name: 保存 PPT COM 探针结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ppt-com-probe-${{ needs.frontend.outputs.source_sha }}
+          path: source/tmp/ppt-probe/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: 保存 Windows 安装包
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-${{ needs.frontend.outputs.source_sha }}
+          path: source/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: warn
+          retention-days: 7
