@@ -9,29 +9,17 @@ permissions:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
-      - name: 安装 WPS Office（免费版）
+      - name: winget 搜索 WPS 与 PowerPoint
         shell: pwsh
+        timeout-minutes: 8
         run: |
           $ErrorActionPreference = 'Continue'
-          choco install wps-office-free -y --no-progress --ignore-checksums
-          Write-Host "choco exit: $LASTEXITCODE"
-          Get-ChildItem 'C:\Program Files' -Directory | Where-Object { $_.Name -match 'WPS|Kingsoft|Microsoft Office' } | Select-Object FullName
-          Get-ChildItem 'C:\Program Files (x86)' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'WPS|Kingsoft|Microsoft Office' } | Select-Object FullName
-      - name: 探测 COM ProgID
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          foreach ($prog in @('PowerPoint.Application','KWPP.Application','WPP.Application','KWPS.Application','KET.Application')) {
-            $type = [Type]::GetTypeFromProgID($prog)
-            Write-Host "PROGID $prog => $($null -ne $type)"
-            if ($null -ne $type) {
-              try {
-                $obj = New-Object -ComObject $prog
-                Write-Host "  COM OK: $($obj.GetType().FullName) version=$($obj.Version)"
-                $obj.Quit()
-              } catch { Write-Host "  COM FAIL: $($_.Exception.Message)" }
-            }
-          }
-          Get-ChildItem 'Registry::HKEY_CLASSES_ROOT' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^(PowerPoint|KWPP|WPP)\.' } | Select-Object -ExpandProperty PSChildName
+          winget --version
+          Write-Host '=== winget search wps ==='
+          winget search wps --accept-source-agreements
+          Write-Host '=== winget search PowerPoint ==='
+          winget search PowerPoint --accept-source-agreements
+          Write-Host '=== list installed Office/WPS ==='
+          Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Office|WPS|Word|PowerPoint|Excel' } | Select-Object DisplayName, DisplayVersion, InstallLocation | Format-Table -AutoSize
