@@ -280,6 +280,21 @@ jobs:
             sudo udevadm trigger --name-match=kvm
           fi
           ls -l /dev/kvm || echo '/dev/kvm 不存在（将回退到软件模拟）'
+      - name: 预装模拟器系统镜像（带重试）
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          for attempt in 1 2 3; do
+            if yes | sdkmanager --install 'system-images;android-35;google_apis;x86_64' 'emulator' --channel=0 >/dev/null; then
+              echo "系统镜像已就绪（第 $attempt 次尝试）"
+              exit 0
+            fi
+            echo "系统镜像下载失败（第 $attempt 次尝试），清理临时目录后重试"
+            rm -rf "$ANDROID_HOME/.temp" "$ANDROID_HOME/system-images/android-35/google_apis/x86_64"
+            sleep 10
+          done
+          echo "系统镜像连续 3 次下载失败" >&2
+          exit 1
       - name: 在 Android 模拟器上验收平板端
         uses: reactivecircus/android-emulator-runner@v2
         env:
